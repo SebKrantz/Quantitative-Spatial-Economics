@@ -276,6 +276,8 @@ The **no-tolls variant** of §9 deletes the "price of passage" row and leaves ev
 | `graphs/` | 10 output figures (PDF) |
 | `brockhaus_hinz_serfaty_no_tolls_model.jl` | **The no-tolls variant** — same CP system and transport block, priced-passage layer removed (§9) |
 | `graphs_no_tolls/` | 6 output figures (PDF) |
+| `brockhaus_hinz_serfaty_lean_model.jl` | **The lean joint trade–transport model** — no-tolls economics on a generic, data-driven network with a block solver (§10) |
+| `brockhaus_hinz_serfaty_lean_crosscheck.jl` | Reproduces the no-tolls variant's results with the lean solver, plus identity tests (§10) |
 | `Navigating Shocks _ The Ripple Effects of Shipping Route Closures_pdf.pdf` | Working paper (BdF WP 1057) |
 | `MinerU_markdown_...md` | OCR'd markdown of the paper |
 | `MinerU_latex_.../` | OCR'd LaTeX source + extracted figures |
@@ -292,7 +294,7 @@ The **no-tolls variant** of §9 deletes the "price of passage" row and leaves ev
 
 ## 8. The Julia Implementation — Full Model
 
-> This folder carries **two** implementations. The full model, with the monopoly toll layer, is described here; the **no-tolls variant** on branch `bhs-no-tolls` is §9. They share the baseline builder, the transport block and the solver architecture, and differ only in whether passages are priced.
+> This folder carries **three** implementations. The full model, with the monopoly toll layer, is described here. The **no-tolls variant** (§9) shares its baseline builder, transport block and solver architecture and differs only in whether passages are priced. The **lean model** (§10) has the no-tolls economics but takes its network and baseline as data and uses a different solver structure; it is the one to build on.
 
 ```bash
 julia BrockhausHinzSerfaty-2026/brockhaus_hinz_serfaty_chokepoint_model.jl
@@ -349,7 +351,7 @@ $\eta^R$ differs because it is identified off *this* baseline's Suez traffic and
 
 ---
 
-## 9. Variant: No Priced Passages (branch `bhs-no-tolls`)
+## 9. Variant: No Priced Passages
 
 ```bash
 julia BrockhausHinzSerfaty-2026/brockhaus_hinz_serfaty_no_tolls_model.jl
@@ -388,7 +390,46 @@ It answers how much a chokepoint disruption costs and who pays when nobody owns 
 
 ---
 
-## 10. Key References
+## 10. Lean Joint Trade–Transport Model
+
+```bash
+julia BrockhausHinzSerfaty-2026/brockhaus_hinz_serfaty_lean_model.jl        # 6-region example, ~4 s
+julia BrockhausHinzSerfaty-2026/brockhaus_hinz_serfaty_lean_crosscheck.jl   # vs. the no-tolls model, ~25 s
+```
+
+`brockhaus_hinz_serfaty_lean_model.jl` is the no-tolls economics — Caliendo–Parro with input–output linkages, solved jointly with route and mode choice, link congestion and a global fleet-capacity constraint — and nothing else. About 430 lines of model plus a 126-line worked example; the only dependency is `Printf`. Including the file defines the model without running anything, so another script can use it as a library.
+
+It differs from the no-tolls variant in three ways.
+
+**1. A generic network instead of named passages.** Paths are lists of links, any number per origin–destination pair and mode, added with `add_path!(builder, i, j, mode, share; links, omega, kappa)`. A path's freight cost is the cost-share-weighted sum of its links' costs, so congestion on a link reaches every path and every pair that uses it:
+
+$$\hat f_p = \omega_{0p} + \sum_{\ell\in p}\omega_{p\ell}\,\hat f_\ell,\qquad \hat f_\ell = \hat\Xi_\ell^{\lambda_\ell}\,\hat\Psi^{\gamma\,\mathbb 1[\ell\in\text{cap}]}\,\hat s_\ell,\qquad \hat d_{p,s} = \hat f_p^{\chi_s}$$
+
+Here $\omega_{p\ell}$ is link $\ell$'s share of path $p$'s baseline freight cost, $\omega_{0p}$ the share on no modelled link (port handling, say), $\hat s_\ell$ an exogenous shock, and loads use $\kappa_{p\ell}$, the ton-km per ton of path flow on the link. This is the additive route-cost structure of standard freight network models (the ITF non-urban freight model, for one), so their path-size-logit choice sets can be passed in directly. Pairs and modes with no paths are off-network and their costs never change. The paper's named-passage setup is the special case of one single-link path per route.
+
+**2. The baseline as input.** `build_baseline` takes bilateral flows, value-added and input–output coefficients, mode shares and paths. Trade deficits and final-demand shares are derived rather than supplied,
+
+$$D_j = \textstyle\sum_s X_{j,s} - \sum_s Y_{j,s},\qquad \alpha_{j,s} I_j = X_{j,s} - \sum_k \gamma^{IO}_{j,k,s} Y_{j,k},$$
+
+so the data are an exact equilibrium of the model by construction. A negative derived $\alpha$ means the input–output coefficients contradict the flows, and is reported as an error.
+
+**3. A block solver.** The no-tolls variant updates congestion inside every wage iteration — about 35 transport passes each, roughly 2,100 network evaluations for a Red Sea closure. The lean solver puts congestion in an **outer** loop and solves the full general equilibrium with transport costs held fixed inside it, so path costs are evaluated and the network loaded once per outer iteration: 81 times for the same closure at a tighter tolerance. Extrapolating measured kernel costs to a 1,164-centroid problem, the old structure spends over 99 % of its time in the transport block, so this is the change that makes large networks feasible. Congestion's self-correcting feedback has a loop gain above one for high-freight-share cargo, so each link carries its own step size, halved whenever its residual changes sign.
+
+**Cross-check.** `brockhaus_hinz_serfaty_lean_crosscheck.jl` loads the no-tolls model's definitions without running it, maps its 24-country baseline into lean inputs, and solves the same four scenarios with both solvers.
+
+| | |
+|---|---|
+| Derived deficits and final-demand shares vs. the no-tolls model's assumptions | match to 1e-12 |
+| Welfare, all 24 countries, four scenarios | agree to 1.5e-10 pp |
+| Route flows | agree to 5e-11 |
+| Closed-form route nest under a closure without congestion | exact to 1e-18 |
+| Null shock, χ = 0 freight premium, counterfactual market clearing | exact |
+
+The lean solver ran each scenario 6–7× faster on this 24-country problem.
+
+---
+
+## 11. Key References
 
 - **Caliendo & Parro (2015)**, *REStud* — the multi-sector IO trade framework being extended.
 - **Dekle, Eaton & Kortum (2008)** — exact hat algebra.
